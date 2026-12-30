@@ -3,8 +3,6 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { ToastUtil } from '../utils/ToastUtil';
 import { FileItem } from '../types/types';
-import fs from '@ohos.file.fs';
-// 替换 fileIo.openSync 为 fs.openSync，返回类型直接是 number
 import { fileUri } from '@kit.CoreFileKit';
 import wantConstant from '@ohos.app.ability.wantConstant';
 import { Want } from '@kit.AbilityKit';
@@ -222,31 +220,33 @@ export class FileManager {
    * @param destPath 目标绝对路径
    */
   private async copyFile(srcUri: string, destPath: string): Promise<void> {
-    let srcFile: fs.File | null = null;
-    let destFile: fs.File | null = null;
+    const srcFile: fileIo.File = await fileIo.open(srcUri, fileIo.OpenMode.READ_ONLY);
+    let destFile: fileIo.File | null = null;
+    let completed: boolean = false;
     try {
-      srcFile = fs.openSync(srcUri, fs.OpenMode.READ_ONLY);
-      destFile = fs.openSync(destPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
-      const buffer = new ArrayBuffer(64 * 1024);
+      destFile = await fileIo.open(destPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+      const buffer: ArrayBuffer = new ArrayBuffer(64 * 1024);
       let bytesRead: number;
-      while ((bytesRead = fs.readSync(srcFile.fd, buffer)) > 0) {
-        fs.writeSync(destFile.fd, buffer, { length: bytesRead });
+      while ((bytesRead = await fileIo.read(srcFile.fd, buffer)) > 0) {
+        let offset: number = 0;
+        while (offset < bytesRead) {
+          const chunk: ArrayBuffer = offset === 0 && bytesRead === buffer.byteLength ?
+            buffer : buffer.slice(offset, bytesRead);
+          const written: number = await fileIo.write(destFile.fd, chunk);
+          if (written <= 0) {
+            throw new Error('写入文件失败');
+          }
+          offset += written;
+        }
       }
-    } catch (err) {
-      // 清理不完整的目标文件
-      if (destFile) {
-        try { fs.closeSync(destFile.fd); } catch (e) { /* 忽略清理时的错误 */ }
-        try { fs.unlinkSync(destPath); } catch (e) { /* 忽略删除错误 */ }
-      }
-      // 将捕获的值转换为 Error 对象才能抛出
-      const error = err instanceof Error ? err : new Error(String(err));
-      throw error;
+      completed = true;
     } finally {
-      if (srcFile) {
-        try { fs.closeSync(srcFile.fd); } catch (e) { /* 忽略 */ }
-      }
+      try { await fileIo.close(srcFile); } catch (e) { /* 忽略 */ }
       if (destFile) {
-        try { fs.closeSync(destFile.fd); } catch (e) { /* 忽略 */ }
+        try { await fileIo.close(destFile); } catch (e) { /* 忽略 */ }
+        if (!completed) {
+          try { await fileIo.unlink(destPath); } catch (e) { /* 忽略删除错误 */ }
+        }
       }
     }
   }
@@ -279,6 +279,7 @@ export class FileManager {
       let successCount = 0;
       let failCount = 0;
 
+      const importPath: string = this.currentPath;
       for (const uri of uris) {
         try {
           // 提取原始文件名并解码
@@ -289,7 +290,7 @@ export class FileManager {
             continue;
           }
 
-          let destPath = `${this.currentPath}/${fileName}`;
+          let destPath = `${importPath}/${fileName}`;
 
           // 处理文件名冲突 (重命名)
           let counter = 1;
@@ -300,7 +301,7 @@ export class FileManager {
               fileIo.statSync(destPath);
               // 存在则重命名
               fileName = `${nameWithoutExt}(${counter})${ext}`;
-              destPath = `${this.currentPath}/${fileName}`;
+              destPath = `${importPath}/${fileName}`;
               counter++;
             } catch {
               break; // 文件不存在，跳出循环
